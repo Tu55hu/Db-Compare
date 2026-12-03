@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TIA FB Compare – LAD XML</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172033;background:#f4f6fa}
+*{box-sizing:border-box}body{margin:0;padding:18px}.wrap{max-width:980px;margin:auto}
+header{margin:8px 0 18px}h1{font-size:25px;margin:0 0 6px}p{line-height:1.45;color:#586477;margin:6px 0}
+.sub{font-size:14px}.panel{background:white;border:1px solid #dce2ec;border-radius:14px;padding:16px;margin:12px 0;box-shadow:0 2px 8px #1720330a}
+.files{display:grid;grid-template-columns:1fr 1fr;gap:12px}.filebox{border:1.5px dashed #b8c3d4;border-radius:12px;padding:14px}
+label{font-weight:650;display:block;margin-bottom:8px}.filebox input{width:100%;font-size:14px}
+button{border:0;border-radius:10px;background:#175cd3;color:white;font-weight:650;padding:13px 18px;font-size:15px;width:100%;margin-top:14px}
+button:disabled{opacity:.45}.hint{font-size:12px;color:#667085}.status{margin-top:10px;font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.stat{background:#f7f9fc;border-radius:10px;padding:12px}.stat b{display:block;font-size:22px}.stat span{font-size:12px;color:#667085}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid #edf0f5}
+.row:last-child{border:0}.tag{font-size:11px;font-weight:700;padding:5px 8px;border-radius:20px;white-space:nowrap}
+.same{background:#e8f7ee;color:#147d42}.changed{background:#fff0d8;color:#975900}.added{background:#e7f0ff;color:#175cd3}.removed{background:#ffe8e8;color:#b42318}
+details{border:1px solid #e1e6ee;border-radius:10px;margin:9px 0;padding:10px}summary{font-weight:650;cursor:pointer}
+pre{white-space:pre-wrap;word-break:break-word;background:#f7f8fa;border-radius:8px;padding:10px;font-size:11px;max-height:260px;overflow:auto}
+.actions{display:flex;gap:8px}.actions button{width:auto;flex:1}
+@media(max-width:600px){.files{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}body{padding:12px}}
+</style>
+</head>
+<body><div class="wrap">
+<header><h1>TIA FB Compare</h1><p class="sub">TIA Portal V19 · LAD · XML comparison prototype</p></header>
+<div class="panel">
+<h3 style="margin:0 0 8px">1. Add your two FB XML exports</h3>
+<p class="sub">Export the same FB (for example FB1008) from both TIA projects, then select the XML files below.</p>
+<div class="files">
+<div class="filebox"><label for="a">Project A – Original</label><input id="a" type="file" accept=".xml,text/xml,application/xml"><div id="an" class="hint">No file selected</div></div>
+<div class="filebox"><label for="b">Project B – Updated</label><input id="b" type="file" accept=".xml,text/xml,application/xml"><div id="bn" class="hint">No file selected</div></div>
+</div>
+<button id="go" disabled>Compare FB Logic</button>
+<div id="status" class="status" aria-live="polite"></div>
+</div>
+<div id="results" hidden>
+<div class="panel"><h3 style="margin-top:0">Comparison summary</h3><div class="stats" id="stats"></div><p class="hint" id="method"></p></div>
+<div class="panel"><h3 style="margin-top:0">Network / block differences</h3><div id="list"></div><div class="actions"><button id="csv">Download CSV report</button><button id="txt">Download text report</button></div></div>
+</div>
+<div class="panel">
+<h3 style="margin-top:0">Important notes</h3>
+<p class="sub">This first version compares the XML structure and groups identifiable Network elements. It is a review aid, not Siemens-certified verification. It may report formatting or metadata differences, and some TIA exports may not expose LAD networks as individually comparable XML nodes.</p>
+<p class="sub">The files are processed locally in your browser; they are not uploaded to a server. Do not use the result alone for machine-safety or commissioning decisions. Verify changes in TIA Portal before downloading to a PLC.</p>
+</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let report=[];
+['a','b'].forEach(id=>$(id).addEventListener('change',()=>{$(id+'n').textContent=$(id).files[0]?.name||'No file selected';$('go').disabled=!($('a').files.length&&$('b').files.length);}));
+function normNode(node){
+ if(node.nodeType===Node.TEXT_NODE)return node.nodeValue.trim().replace(/\s+/g,' ');
+ if(node.nodeType!==Node.ELEMENT_NODE)return '';
+ const attrs=[...node.attributes].map(a=>[a.name,a.value]).sort((x,y)=>x[0].localeCompare(y[0])).map(x=>x[0]+'='+x[1]).join('|');
+ const kids=[...node.childNodes].map(normNode).filter(Boolean).join('');
+ return '<'+node.tagName+(attrs?' '+attrs:'')+'>'+kids+'</'+node.tagName+'>';
+}
+function labelOf(el,i){
+ for(const a of ['Name','name','ID','Id','Number','number'])if(el.getAttribute(a))return el.getAttribute(a);
+ const n=[...el.children].find(x=>/Name|Title|Number/i.test(x.tagName));
+ return n?.textContent?.trim()||`Network ${i+1}`;
+}
+function collect(doc){
+ const all=[...doc.getElementsByTagName('*')];
+ let nets=all.filter(e=>/^(Network|SW\.Network|NetworkSource)$/i.test(e.localName||e.tagName));
+ // Prefer deepest actual network nodes, avoiding wrapper duplicates.
+ nets=nets.filter(e=>!nets.some(other=>other!==e&&e.contains(other)));
+ if(nets.length){
+  return nets.map((e,i)=>({key:labelOf(e,i),sig:normNode(e),xml:new XMLSerializer().serializeToString(e)}));
+ }
+ // Some TIA XML variants encode network-like blocks differently. Fall back to comparing the full block.
+ const root=doc.documentElement;
+ return [{key:'Full FB block (no separate Network nodes detected)',sig:normNode(root),xml:new XMLSerializer().serializeToString(root)}];
+}
+function parseFile(file){return file.text().then(t=>{const d=new DOMParser().parseFromString(t,'application/xml');if(d.querySelector('parsererror'))throw Error('Invalid XML: '+file.name);return {doc:d,items:collect(d),text:t};});}
+$('go').onclick=async()=>{
+ $('go').disabled=true;$('status').textContent='Reading and comparing files…';
+ try{
+ const [A,B]=await Promise.all([parseFile($('a').files[0]),parseFile($('b').files[0])]);
+ const aMap=new Map(A.items.map((x,i)=>[x.key+'#'+i,x])),bMap=new Map(B.items.map((x,i)=>[x.key+'#'+i,x]));
+ // Match by order to remain useful when network names are duplicated or absent.
+ const count=Math.max(A.items.length,B.items.length);report=[];
+ for(let i=0;i<count;i++){
+  const x=A.items[i],y=B.items[i];
+  let status=!x?'ADDED':!y?'DELETED':x.sig===y.sig?'SAME':'MODIFIED';
+  report.push({index:i+1,key:y?.key||x?.key||`Network ${i+1}`,status,a:x?.xml||'',b:y?.xml||''});
+ }
+ const counts={SAME:0,MODIFIED:0,ADDED:0,DELETED:0};report.forEach(r=>counts[r.status]++);
+ $('stats').innerHTML=[['Same',counts.SAME],['Modified',counts.MODIFIED],['Added',counts.ADDED],['Deleted',counts.DELETED]].map(([n,v])=>`<div class="stat"><b>${v}</b><span>${n}</span></div>`).join('');
+ $('method').textContent=`Project A: ${A.items.length} comparison unit(s) · Project B: ${B.items.length} comparison unit(s). ${A.items[0]?.key.startsWith('Full FB')?'No individual Network tags were detected; the whole FB XML was compared as one unit.':'Identifiable Network elements were compared by position.'}`;
+ $('list').innerHTML=report.map(r=>`<details><summary><span>${esc(r.key)}</span> <span class="tag ${r.status.toLowerCase()}">${r.status}</span></summary><p class="hint">Comparison unit ${r.index}. ${r.status==='SAME'?'No structural difference detected.':r.status==='MODIFIED'?'The XML structures differ. Expand the source excerpts below.':r.status==='ADDED'?'Present only in Project B.':'Present only in Project A.'}</p>${r.a?'<b class="hint">PROJECT A</b><pre>'+esc(r.a)+'</pre>':''}${r.b?'<b class="hint">PROJECT B</b><pre>'+esc(r.b)+'</pre>':''}</details>`).join('');
+ $('results').hidden=false;$('status').textContent='Comparison complete. Review each result carefully.';
+ }catch(e){$('status').textContent='Could not compare: '+e.message;}
+ $('go').disabled=false;
+};
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function download(name,content,type){const blob=new Blob([content],{type});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+$('csv').onclick=()=>{const q=s=>'"'+String(s).replace(/"/g,'""')+'"';download('TIA_FB_Compare_Report.csv',['Unit,Name,Status',...report.map(r=>[r.index,q(r.key),r.status].join(','))].join('\n'),'text/csv');};
+$('txt').onclick=()=>download('TIA_FB_Compare_Report.txt',report.map(r=>`${r.index}. ${r.key}: ${r.status}`).join('\n'),'text/plain');
+</script></body></html>
